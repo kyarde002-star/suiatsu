@@ -148,6 +148,70 @@ actor SpotifyClient {
         }
     }
 
+    // MARK: Albums
+
+    /// Albums saved in the library (libraryV3 with the "Albums" filter). Pre-releases skipped.
+    func savedAlbums() async throws -> [RemoteAlbum] {
+        var out: [RemoteAlbum] = []
+        var offset = 0
+        while true {
+            let vars: JSONObject = [
+                "filters": ["Albums"], "order": NSNull(), "textFilter": "",
+                "features": ["LIKED_SONGS", "YOUR_EPISODES"], "limit": 50, "offset": offset,
+            ]
+            let json = try await graphQL("libraryV3", vars, seed: SpotifyAuth.Config.hashLibraryV3)
+            guard let items = json.pathArr("data", "me", "libraryV3", "items") else { break }
+            for w in items.objects {
+                guard let data = w.pathObj("item", "data"), data.str("__typename") == "Album",
+                      let uri = data.str("uri"), uri.hasPrefix("spotify:album:"),
+                      let name = data.str("name") else { continue }
+                if let end = data.pathStr("preReleaseEndDateTime", "isoString"),
+                   let date = ISO8601DateFormatter().date(from: end), date > Date() { continue }
+                let artists = (data.pathArr("artists", "items") ?? []).objects.compactMap { $0.pathStr("profile", "name") }
+                out.append(RemoteAlbum(
+                    source: .spotify, albumId: String(uri.dropFirst("spotify:album:".count)), title: name,
+                    artist: artists.joined(separator: ", "),
+                    artURL: Self.largestSource(data.pathArr("coverArt", "sources")),
+                    releaseDate: data.pathStr("date", "isoString")
+                ))
+            }
+            if items.count < 50 { break }
+            offset += 50
+        }
+        return out
+    }
+
+    func albumTracks(_ albumId: String) async throws -> (RemoteAlbum, [RemoteTrack]) {
+        var tracks: [RemoteTrack] = []
+        var offset = 0
+        var album = RemoteAlbum(source: .spotify, albumId: albumId, title: "", artist: "")
+        while true {
+            let vars: JSONObject = ["uri": "spotify:album:\(albumId)", "locale": "", "offset": offset, "limit": 50]
+            let json = try await graphQL("getAlbum", vars, seed: SpotifyAuth.Config.hashGetAlbum)
+            guard let union = json.pathObj("data", "albumUnion"), let items = union.pathArr("tracksV2", "items") else { break }
+            if offset == 0 {
+                let artists = (union.pathArr("artists", "items") ?? []).objects.compactMap { $0.pathStr("profile", "name") }
+                album = RemoteAlbum(source: .spotify, albumId: albumId, title: union.str("name") ?? "",
+                                    artist: artists.joined(separator: ", "),
+                                    artURL: Self.largestSource(union.pathArr("coverArt", "sources")),
+                                    releaseDate: union.pathStr("date", "isoString"),
+                                    trackCount: union.pathObj("tracksV2")?.int("totalCount"))
+            }
+            for w in items.objects {
+                guard let t = w.obj("track"), let uri = t.str("uri"), uri.hasPrefix("spotify:track:") else { continue }
+                let artists = (t.pathArr("artists", "items") ?? []).objects.compactMap { $0.pathStr("profile", "name") }
+                tracks.append(RemoteTrack(
+                    title: t.str("name") ?? "", artist: artists.joined(separator: ", "), album: album.title,
+                    durationMs: t.pathObj("duration")?.int("totalMilliseconds") ?? 0, spotifyUri: uri,
+                    explicit: t.pathStr("contentRating", "label").map { $0 == "EXPLICIT" }, artURL: album.artURL
+                ))
+            }
+            if items.count < 50 { break }
+            offset += 50
+        }
+        return (album, tracks)
+    }
+
     // MARK: Heart button
 
     func setLiked(_ uri: String, liked: Bool) async throws {

@@ -20,6 +20,7 @@ actor SpotifyAuth {
         static let hashFetchLibraryTracks = "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"
         static let hashHome = "76243c78b0e20ecdbe41b794dec8cbe73f75e585b0a7201b8d2e84578412847a"
         static let hashSearchDesktop = "75bbf6bfcfdf85b8fc828417bfad92b7cd66bf7f556d85670f4da8292373ebec"
+        static let hashGetAlbum = "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f"
         static let hashLibraryMutation = "1ad0d40b3c09660d818b9e770eb1e84745dfbe941df159a64f8772b6fa2bfc3a"
 
         static let totpVersion = "61"

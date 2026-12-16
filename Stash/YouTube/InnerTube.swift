@@ -4,7 +4,7 @@ import Foundation
 /// WEB_REMIX (music.youtube.com) carries the signed-in session for library reads; the
 /// iOS/VR clients are keyless and are used only to ask for playable audio.
 enum InnerTubeVariant: CaseIterable {
-    case webRemix, ios, androidVR, visionOS
+    case webRemix, ios, androidVR, visionOS, web
 
     var clientName: String {
         switch self {
@@ -12,6 +12,7 @@ enum InnerTubeVariant: CaseIterable {
         case .ios: return "IOS"
         case .androidVR: return "ANDROID_VR"
         case .visionOS: return "VISIONOS"
+        case .web: return "WEB"
         }
     }
     var clientVersion: String {
@@ -24,6 +25,7 @@ enum InnerTubeVariant: CaseIterable {
         case .ios: return "21.02.3"
         case .androidVR: return "1.60.19"
         case .visionOS: return "0.1"
+        case .web: return "2.20251201.01.00"
         }
     }
     var clientNameId: String {
@@ -32,11 +34,12 @@ enum InnerTubeVariant: CaseIterable {
         case .ios: return "5"
         case .androidVR: return "28"
         case .visionOS: return "101"
+        case .web: return "1"
         }
     }
     var userAgent: String {
         switch self {
-        case .webRemix: return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        case .webRemix, .web: return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         case .ios: return "com.google.ios.youtube/21.02.3 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
         case .androidVR: return "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220705.001.B1) gzip"
         case .visionOS: return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
@@ -47,7 +50,7 @@ enum InnerTubeVariant: CaseIterable {
     }
     var extraClientFields: JSONObject {
         switch self {
-        case .webRemix: return [:]
+        case .webRemix, .web: return [:]
         case .ios: return ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"]
         case .androidVR: return ["deviceMake": "Oculus", "deviceModel": "Quest 3", "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32]
         case .visionOS: return ["deviceMake": "Apple", "deviceModel": "RealityDevice14,1", "osName": "visionOS", "osVersion": "1.3.21O771"]
@@ -91,10 +94,10 @@ actor InnerTubeClient {
         return ["client": client, "user": JSONObject()]
     }
 
-    func browse(_ browseId: String, params: String? = nil) async throws -> JSONObject {
+    func browse(_ browseId: String, params: String? = nil, signedOut: Bool = false) async throws -> JSONObject {
         var body: JSONObject = ["context": context(.webRemix), "browseId": browseId]
         if let params { body["params"] = params }
-        return try await execute("browse", body: body, variant: .webRemix)
+        return try await execute("browse", body: body, variant: .webRemix, sendLogin: !signedOut)
     }
 
     func browseContinuation(_ token: String) async throws -> JSONObject {
@@ -108,6 +111,12 @@ actor InnerTubeClient {
         var body: JSONObject = ["context": context(.webRemix), "query": query]
         if let params { body["params"] = params }
         return try await execute("search", body: body, variant: .webRemix, sendLogin: false)
+    }
+
+    /// Plain YouTube search (www.youtube.com, WEB client): finds uploads YouTube Music doesn't list.
+    func searchAllYouTube(_ query: String) async throws -> JSONObject {
+        let body: JSONObject = ["context": context(.web), "query": query, "params": "EgIQAQ%3D%3D"]
+        return try await execute("search", body: body, variant: .web, sendLogin: false)
     }
 
     func next(videoId: String? = nil, playlistId: String? = nil) async throws -> JSONObject {
@@ -133,7 +142,7 @@ actor InnerTubeClient {
         let sid = cookie.flatMap(YouTubeAuth.sapiSid)
         let sep = action.contains("?") ? "&" : "?"
         var urlString = "\(variant.apiBase)/\(action)\(sep)prettyPrint=false"
-        if sid == nil, variant == .webRemix { urlString += "&key=\(Self.apiKey)" }
+        if sid == nil, variant == .webRemix || variant == .web { urlString += "&key=\(Self.apiKey)" }
         guard let url = URL(string: urlString) else { throw HTTPError.badResponse }
 
         var headers: [String: String] = [

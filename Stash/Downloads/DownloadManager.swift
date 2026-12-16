@@ -31,17 +31,42 @@ final class DownloadManager: ObservableObject {
 
     var pendingCount: Int { queue.count + active }
 
+    private var upgrading = Set<String>()
+    /// Titles of the songs in the queue, for the Downloads page.
+    @Published private(set) var titles: [String: String] = [:]
+
     func enqueue(_ tracks: [Track]) {
-        for t in tracks where !t.isDownloaded && states[t.key] == nil {
+        for t in tracks where !t.isDownloaded && !t.blocked && states[t.key] == nil {
             states[t.key] = .queued
+            titles[t.key] = "\(t.title) · \(t.artist)"
             queue.append(t.key)
         }
         pump()
     }
 
+    /// "Upgrade to FLAC after sync": AAC downloads are fetched again from your Qobuz account.
+    func upgradeToFlac(_ tracks: [Track]) {
+        for t in tracks where t.isDownloaded && t.fileFormat != "flac" && states[t.key] == nil {
+            states[t.key] = .queued
+            titles[t.key] = "\(t.title) · \(t.artist)"
+            upgrading.insert(t.key)
+            queue.append(t.key)
+        }
+        pump()
+    }
+
+    func retryFailed() {
+        let failed = states.filter { if case .failed = $0.value { return true } else { return false } }.map(\.key)
+        for k in failed { states[k] = .queued; queue.append(k) }
+        pump()
+    }
+
+    var failedCount: Int { states.values.filter { if case .failed = $0 { return true } else { return false } }.count }
+
     func cancelAll() {
-        for k in queue { states[k] = nil }
+        for k in queue { states[k] = nil; titles[k] = nil }
         queue.removeAll()
+        upgrading.removeAll()
     }
 
     func delete(_ track: Track) {
@@ -72,25 +97,35 @@ final class DownloadManager: ObservableObject {
         do {
             let resolver = StreamResolver.shared
             var source: StreamSource?
-            if AppSettings.shared.downloadQuality == .lossless { source = try? await resolver.qobuz(item) }
+            if AppSettings.shared.downloadQuality == .lossless {
+                source = try? await resolver.qobuz(item, formatId: AppSettings.shared.flacQuality.formatId)
+            }
+            let isUpgrade = upgrading.remove(key) != nil
+            if isUpgrade, source == nil { states[key] = nil; return }
             if source == nil, AppSettings.shared.downloadQuality == .aac || AppSettings.shared.lossyFallback {
                 source = try await resolver.youtube(item, forDownload: true)
             }
             guard let source else { throw ResolveError.notFound }
 
+            let oldFile = isUpgrade ? track.localFileURL : nil
             let ext = source.format == "flac" ? "flac" : "m4a"
             let name = Self.fileName(for: track, ext: ext)
             let dest = Storage.musicFolder.appendingPathComponent(name)
+            try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             try await fetch(source, to: dest) { [weak self] p in self?.states[key] = .downloading(p) }
 
+            if let oldFile, oldFile != dest { try? FileManager.default.removeItem(at: oldFile) }
             track.localFile = name
             track.fileFormat = source.format == "flac" ? "flac" : "aac"
             track.bitsPerSample = source.bitsPerSample
             track.sampleRateHz = source.sampleRateHz
             track.streamOrigin = source.origin.rawValue
+            track.bitrateKbps = source.bitrateKbps
             if track.youtubeId == nil { track.youtubeId = source.resolvedVideoId }
+            if track.qobuzId == nil { track.qobuzId = source.resolvedQobuzId }
             try? context.save()
             states[key] = nil
+            titles[key] = nil
         } catch {
             states[key] = .failed(error.localizedDescription)
         }
@@ -144,12 +179,22 @@ final class DownloadManager: ObservableObject {
         try FileManager.default.moveItem(at: tmp, to: dest)
     }
 
+    /// Where a download goes inside Music/, per Library & Storage › Folder structure.
+    /// The name stays unique (a short hash of the song's id) so two versions never collide.
     static func fileName(for t: Track, ext: String) -> String {
-        let raw = "\(t.artist) - \(t.title)"
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " ._-"))
-        let safe = String(raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }).prefix(80)
-        let suffix = Hash.md5(t.key).prefix(8)
-        return "\(safe) [\(suffix)].\(ext)"
+        func safe(_ s: String, _ max: Int = 60) -> String {
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " ._-()&,'"))
+            let cleaned = String(s.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" })
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+            return cleaned.isEmpty ? "Unknown" : String(cleaned.prefix(max))
+        }
+        let file = "\(safe(t.artist, 40)) - \(safe(t.title)) [\(Hash.md5(t.key).prefix(8))].\(ext)"
+        let artist = safe(RadioEngine.mainArtist(t.artist), 40)
+        switch AppSettings.shared.folderStructure {
+        case .flat: return file
+        case .artist: return "\(artist)/\(file)"
+        case .artistAlbum: return "\(artist)/\(safe(t.album.isEmpty ? "Singles" : t.album))/\(file)"
+        }
     }
 
     private func beginBackgroundTime() {

@@ -3,7 +3,7 @@ import Foundation
 /// YouTube Music library and search, ported from `YTMusicApiClient.kt`.
 struct YTMusicClient {
     static let shared = YTMusicClient()
-    private let api = InnerTubeClient.shared
+    let api = InnerTubeClient.shared
 
     static let maxPages = 100
 
@@ -71,21 +71,7 @@ struct YTMusicClient {
     /// Best YouTube Music song for a Spotify track, from a songs-filtered search
     /// (official audio first, as `searchCanonical` prefers).
     func findVideoId(artist: String, title: String, durationMs: Int, explicit: Bool?) async -> String? {
-        guard let results = try? await searchSongs("\(artist) \(title)"), !results.isEmpty else { return nil }
-        let wantTitle = Matching.normalize(title)
-        let wantArtist = Matching.normalize(artist)
-        let scored = results.prefix(8).map { r -> (RemoteTrack, Double) in
-            var score = Matching.jaccard(wantTitle, Matching.normalize(r.title)) * 0.6
-                + Matching.artistSimilarity(wantArtist, Matching.normalize(r.artist)) * 0.4
-            if durationMs > 0, r.durationMs > 0 {
-                let drift = abs(Double(durationMs - r.durationMs)) / Double(durationMs)
-                if drift > 0.15 { score *= 0.5 }
-            }
-            if let explicit, let e = r.explicit, e == explicit { score += 0.02 }
-            return (r, score)
-        }
-        guard let best = scored.max(by: { $0.1 < $1.1 }), best.1 >= 0.45 else { return results.first?.youtubeId }
-        return best.0.youtubeId
+        await candidates(artist: artist, title: title, durationMs: durationMs, explicit: explicit).first?.track.youtubeId
     }
 
     // MARK: Parsing

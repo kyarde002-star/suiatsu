@@ -8,6 +8,8 @@ struct StashApp: App {
     @StateObject private var player = PlayerEngine.shared
     @StateObject private var sync = SyncEngine.shared
     @StateObject private var downloads = DownloadManager.shared
+    @StateObject private var accent = AccentStore.shared
+    @StateObject private var router = UIRouter.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -17,23 +19,19 @@ struct StashApp: App {
                 .environmentObject(player)
                 .environmentObject(sync)
                 .environmentObject(downloads)
+                .environmentObject(accent)
+                .environmentObject(router)
                 .preferredColorScheme(settings.colorScheme)
-                .tint(Theme.accent)
+                .tint(accent.color)
         }
         .modelContainer(Storage.container)
         .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
             // Auto-sync: at most every 6 hours, when the app comes to the foreground.
-            guard phase == .active, settings.autoSync,
-                  Date().timeIntervalSince1970 - settings.lastSyncAt > 6 * 3600 else { return }
-            Task { await sync.syncNow() }
+            if settings.autoSync, Date().timeIntervalSince1970 - settings.lastSyncAt > 6 * 3600 {
+                Task { await sync.syncNow() }
+            }
+            if settings.fillTags { Task { await TagFiller.shared.run(limit: 20) } }
         }
-    }
-}
-
-enum Theme {
-    static let accent = Color(red: 0.545, green: 0.361, blue: 0.965)   // Stash violet #8b5cf6
-
-    @MainActor static func background(_ settings: AppSettings) -> Color {
-        settings.theme == .black ? .black : Color(uiColor: .systemBackground)
     }
 }

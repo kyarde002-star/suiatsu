@@ -7,8 +7,8 @@ import Foundation
 /// connected, nothing is asked of Qobuz and songs play from YouTube Music instead.
 actor QobuzClient {
     static let shared = QobuzClient()
-    private static let origin = "https://www.qobuz.com"
-    private static let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+    static let origin = "https://www.qobuz.com"
+    static let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
 
     struct Credentials { var token: String; var appId: String; var appSecret: String }
 
@@ -43,15 +43,21 @@ actor QobuzClient {
 
     // MARK: Login
 
+    private var cachedWeb: (appId: String, appSecret: String)?
+
     /// The web player's app id and secret, scraped from its bundle (Qobuz renames it every deploy).
-    private func webCredentials() async -> (appId: String, appSecret: String)? {
+    func webCredentials() async -> (appId: String, appSecret: String)? {
+        if let cachedWeb { return cachedWeb }
         guard let home = try? await HTTP.getOK(URL(string: "https://open.qobuz.com/")!, headers: ["User-Agent": Self.ua]) else { return nil }
         let paths = Set(String(decoding: home, as: UTF8.self).allMatches(#"/resources/[^"']+\.js"#).map { $0[0] })
         for path in paths {
             guard let url = URL(string: "https://open.qobuz.com" + path),
                   let js = try? await HTTP.getOK(url, headers: ["User-Agent": Self.ua]) else { continue }
             let m = String(decoding: js, as: UTF8.self).allMatches(#"app_id:"(\d{9})",app_secret:"([a-f0-9]{32})""#)
-            if let first = m.first { return (first[1], first[2]) }
+            if let first = m.first {
+                cachedWeb = (first[1], first[2])
+                return cachedWeb
+            }
         }
         return nil
     }
